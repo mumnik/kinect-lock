@@ -1,68 +1,72 @@
 # Kinect Lock
 
-Программа для строки меню macOS: старый Kinect от Xbox 360 смотрит, сидите ли вы за столом.
+[Русская версия](README.ru.md)
 
-- **Ушли:** через минуту Mac блокируется, музыка встаёт на паузу, лампа гаснет.
-- **Вернулись:** экран включается сам. После разблокировки продолжается музыка и зажигается лампа, если темно.
-- **Жесты:** взмах вправо или влево переключает трек, ладонь к сенсору ставит на паузу. Чтобы включить музыку, ладонь надо поднести ближе 66 см.
+A macOS menu bar app that uses an old Xbox 360 Kinect to tell whether you are at your desk.
 
-Используется только карта глубины. Изображение не снимается и не сохраняется, в журнал пишутся только числа.
+- **You leave:** after a minute the Mac locks, music pauses and the lamp turns off.
+- **You come back:** the display wakes up. Once you unlock, music resumes and the lamp turns on if it is dark.
+- **Gestures:** swipe right or left to change tracks, hold your palm toward the sensor to pause. To start music, hold your palm closer than 66 cm (26 in).
 
-## Что нужно
+Only the depth map is used. No camera image is captured or stored, and the log contains only numbers and event names.
 
-- Mac на Apple Silicon. Проверено только на MacBook Pro M4 Pro с macOS 26.2.
-- Kinect v1 с блоком питания. Проверено на модели 1473.
+The app's menu, messages and code comments are currently in Russian.
+
+## Requirements
+
+- An Apple Silicon Mac. Tested only on a MacBook Pro M4 Pro with macOS 26.2.
+- A Kinect v1 with its power supply. Tested with model 1473.
 - `brew install libfreenect`
 
-## Сборка
+## Build
 
 ```bash
 ./build.sh
 open ~/Applications/"Kinect Lock.app"
 ```
 
-Автозапуск включается в меню программы.
+To start it at login, choose «Запускать при входе» in the app's menu.
 
-## Лампа (по желанию)
+## Lamp (optional)
 
-Нужна Wi-Fi-розетка Xiaomi, проверена `chuangmi.plug.hmi206`. ID и токен можно получить через
+You need a Xiaomi Wi-Fi smart plug; `chuangmi.plug.hmi206` is the one tested. You can get its ID and token with
 [Xiaomi Cloud Tokens Extractor](https://github.com/PiotrMachowski/Xiaomi-cloud-tokens-extractor).
 
-Токен хранится в Связке ключей, команда спросит его сама:
+The token is kept in the macOS Keychain. This command prompts for it:
 
 ```bash
 security add-generic-password -U -s kinect-lock-plug -a token -w
 ```
 
-ID и адрес розетки (если адрес сменится, программа найдёт её по ID):
+Set the plug's ID and address (if the address changes, the app finds the plug by its ID):
 
 ```bash
 defaults write local.kinect-lock plugID -int 123456789
 defaults write local.kinect-lock plugIP 192.168.1.50
 ```
 
-После этого перезапустите программу и разрешите ей доступ к локальной сети. С VPN домашняя сеть должна быть доступна напрямую
-(в Tailscale с exit node: Allow Local Network Access).
+Then restart the app and allow it to access the local network. If you use a VPN, your home network must stay directly reachable
+(in Tailscale with an exit node, turn on Allow Local Network Access).
 
-Порог темноты в люксах, по умолчанию 15: `defaults write local.kinect-lock lux -int 15`
+The darkness threshold is in lux, 15 by default: `defaults write local.kinect-lock lux -int 15`
 
-## Проверка и отладка
+## Testing and debugging
 
-Программа `~/Applications/Kinect Lock.app/Contents/MacOS/KinectLock` понимает ключи:
+The binary `~/Applications/Kinect Lock.app/Contents/MacOS/KinectLock` accepts these options:
 
-- `--selftest`: тесты логики на искусственных сценах, Kinect не нужен
-- `--lamp`: связь с розеткой
-- `--map 12`, `--stats 20`: что видит сенсор (сначала закройте саму программу, Kinect доступен только одной)
+- `--selftest`: tests the logic on synthetic scenes, no Kinect needed
+- `--lamp`: checks the connection to the plug
+- `--map 12`, `--stats 20`: show what the sensor sees (quit the app first, only one program can use the Kinect)
 
-Журнал: `~/Library/Logs/KinectLock.log`
+Log file: `~/Library/Logs/KinectLock.log`
 
-## Ограничения
+## Limitations
 
-- Пороги жестов подобраны под один стол и одно положение Kinect.
-- Голову от ладони программа не отличает, только проверяет размер, расстояние и неподвижность.
-- Блокировка и управление музыкой используют закрытые функции macOS и могут сломаться после обновления системы.
-- С закрытой крышкой датчик света недоступен, лампа сама не включается.
+- Gesture thresholds are tuned for one desk and one Kinect position.
+- The app cannot tell a head from a palm. It only checks size, distance and stillness.
+- Locking and music control rely on private macOS APIs and may break after a system update.
+- With the lid closed the light sensor is unavailable, so the lamp does not turn on by itself.
 
-## Лицензия
+## License
 
 [MIT](LICENSE)
