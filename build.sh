@@ -12,7 +12,7 @@ cat > "$A/Info.plist" <<'P'
 <key>CFBundleIdentifier</key><string>local.kinect-lock</string><key>CFBundleName</key><string>Kinect Lock</string>
 <key>CFBundleExecutable</key><string>KinectLock</string><key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>1.0</string><key>LSUIElement</key><true/>
-<key>NSLocalNetworkUsageDescription</key><string>Чтобы включать и выключать лампу через умную розетку.</string>
+<key>NSLocalNetworkUsageDescription</key><string>To turn your lamp on and off through a smart plug.</string>
 </dict></plist>
 P
 codesign --force -s - "$APP"

@@ -160,7 +160,7 @@ struct Swipe {
             // настоящие взмахи: 196-293 мм за 0,16-0,27 с; возврат руки и обычные движения медленнее 500 мм/с
             bool ok = std::abs(dx) > 190 && std::abs(dx) / dt > 750 && std::abs(dy) < .55f * std::abs(dx) && path < 1.35f * std::abs(dx) && big < 35000 && big < 3.2f * small;
             float front = ok ? body() - best.z : 0; ok = ok && front > 200;   // взмах рукой перед собой, а не поворот корпуса
-            snprintf(info, sizeof info, "%s dx %.0f dy %.0f за %.2f с, путь %.0f, площадь %.0f-%.0f см2, z %.0f, x %.0f, ближе тела на %.0f", ok ? "swipe" : "near", dx, dy, dt, path, small / 100, big / 100, best.z, tr[i].x, front);
+            snprintf(info, sizeof info, "%s dx %.0f dy %.0f in %.2f s, path %.0f, area %.0f-%.0f cm2, z %.0f, x %.0f, ahead of body %.0f", ok ? "swipe" : "near", dx, dy, dt, path, small / 100, big / 100, best.z, tr[i].x, front);
             if (ok) { quietUntil = t + 1.3; tr.clear(); th.clear(); return dx < 0 ? 1 : -1; }   // камера смотрит навстречу: влево в кадре = вправо для вас
         }
         return palm(th.back(), t);
@@ -212,7 +212,7 @@ struct Swipe {
         // Настоящие включения в журнале почти все ближе 660 мм от сенсора, ложные: 676-795 мм.
         bool firm = front > 240 && b.z < 660;
         bool ok = !close && (firm || !needFirm) && rec < 22 && ahead > 150 && w < 260 && h < 345 && big < 1.8f * small && (strict || easy);
-        snprintf(info, sizeof info, "%s сдвиг %.0f/%.0f, ближе тела на %.0f, фона на %.0f, размер %.0fx%.0f, площадь %.0f-%.0f см2, z %.0f, x %.0f, вокруг %d%%, видно %.1f с%s%s", ok ? "palm" : "near-palm", mx, rec, front, ahead, w, h, small / 100, big / 100, b.z, b.x, around(b), t - born, close ? ", вплотную" : "", needFirm && !firm ? ", для включения мало" : "");
+        snprintf(info, sizeof info, "%s shift %.0f/%.0f, ahead of body %.0f, of background %.0f, size %.0fx%.0f, area %.0f-%.0f cm2, z %.0f, x %.0f, around %d%%, visible %.1f s%s%s", ok ? "palm" : "near-palm", mx, rec, front, ahead, w, h, small / 100, big / 100, b.z, b.x, around(b), t - born, close ? ", too close" : "", needFirm && !firm ? ", not enough to play" : "");
         if (!ok) return 0;
         palmDone = true; quietUntil = t + 1; tr.clear(); th.clear();
         return 2;
@@ -437,22 +437,22 @@ static void plugDefaults(Plug &p) {
     NSMenu *m = [NSMenu new]; m.autoenablesItems = NO; m.delegate = self;
     state = [m addItemWithTitle:@"" action:nil keyEquivalent:@""]; state.enabled = NO;
     [m addItem:NSMenuItem.separatorItem];
-    NSMenuItem *d = [m addItemWithTitle:@"Блокировать через" action:nil keyEquivalent:@""];
+    NSMenuItem *d = [m addItemWithTitle:@"Lock after" action:nil keyEquivalent:@""];
     delays = [NSMenu new];
-    for (NSArray *p in @[@[@"15 секунд", @15], @[@"30 секунд", @30], @[@"1 минуту", @60], @[@"2 минуты", @120]]) {
+    for (NSArray *p in @[@[@"15 seconds", @15], @[@"30 seconds", @30], @[@"1 minute", @60], @[@"2 minutes", @120]]) {
         NSMenuItem *i = [delays addItemWithTitle:p[0] action:@selector(setDelay:) keyEquivalent:@""]; i.target = self; i.tag = [p[1] intValue];
     }
     d.submenu = delays;
     pauseItem = [m addItemWithTitle:@"" action:@selector(togglePause) keyEquivalent:@""]; pauseItem.target = self;
-    musicItem = [m addItemWithTitle:@"Останавливать музыку" action:@selector(toggleMusic) keyEquivalent:@""]; musicItem.target = self;
-    swipeItem = [m addItemWithTitle:@"Жесты для музыки" action:@selector(toggleSwipe) keyEquivalent:@""]; swipeItem.target = self;
-    lampItem = [m addItemWithTitle:@"Управлять лампой" action:@selector(toggleLamp) keyEquivalent:@""]; lampItem.target = self;
+    musicItem = [m addItemWithTitle:@"Pause music when locking" action:@selector(toggleMusic) keyEquivalent:@""]; musicItem.target = self;
+    swipeItem = [m addItemWithTitle:@"Music gestures" action:@selector(toggleSwipe) keyEquivalent:@""]; swipeItem.target = self;
+    lampItem = [m addItemWithTitle:@"Control the lamp" action:@selector(toggleLamp) keyEquivalent:@""]; lampItem.target = self;
     lampNow = [m addItemWithTitle:@"" action:@selector(lampSwitch) keyEquivalent:@""]; lampNow.target = self;
-    [m addItemWithTitle:@"Проверить паузу музыки" action:@selector(testMusic) keyEquivalent:@""].target = self;
-    [m addItemWithTitle:@"Заблокировать сейчас" action:@selector(lockNow) keyEquivalent:@""].target = self;
+    [m addItemWithTitle:@"Test music pause" action:@selector(testMusic) keyEquivalent:@""].target = self;
+    [m addItemWithTitle:@"Lock now" action:@selector(lockNow) keyEquivalent:@""].target = self;
     [m addItem:NSMenuItem.separatorItem];
-    loginItem = [m addItemWithTitle:@"Запускать при входе" action:@selector(toggleLogin) keyEquivalent:@""]; loginItem.target = self;
-    [m addItemWithTitle:@"Выйти" action:@selector(terminate:) keyEquivalent:@"q"].target = NSApp;
+    loginItem = [m addItemWithTitle:@"Open at login" action:@selector(toggleLogin) keyEquivalent:@""]; loginItem.target = self;
+    [m addItemWithTitle:@"Quit" action:@selector(terminate:) keyEquivalent:@"q"].target = NSApp;
     item.menu = m;
 
     hud = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 420, 90) styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel backing:NSBackingStoreBuffered defer:NO];
@@ -492,10 +492,10 @@ static void plugDefaults(Plug &p) {
             bool lag = palmPaused && !sawSilent, open = [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.Music"].count > 0;
             NSString *did = @"ignored";
             if (inCall) did = @"ignored, call";
-            else if (play && !lag) { palmPaused = YES; sawSilent = NO; media(Pause); did = @"pause"; firmAt = 0; [self say:@"⏸  Пауза"]; noteUntil = t + 1.5; }
-            else if (palmPaused || open) { palmPaused = NO; media(Play); did = @"play"; [self say:@"▶  Продолжаю"]; noteUntil = t + 1.5; }
+            else if (play && !lag) { palmPaused = YES; sawSilent = NO; media(Pause); did = @"pause"; firmAt = 0; [self say:@"⏸  Paused"]; noteUntil = t + 1.5; }
+            else if (palmPaused || open) { palmPaused = NO; media(Play); did = @"play"; [self say:@"▶  Playing"]; noteUntil = t + 1.5; }
             [self log:[@"action " stringByAppendingString:did]];
-        } else if (!busy && play && !palmPaused) { media(hand > 0 ? Next : Prev); [self say:hand > 0 ? @"⏭  Следующий трек" : @"⏮  Предыдущий трек"]; noteUntil = t + 1.5; }
+        } else if (!busy && play && !palmPaused) { media(hand > 0 ? Next : Prev); [self say:hand > 0 ? @"⏭  Next track" : @"⏮  Previous track"]; noteUntil = t + 1.5; }
     }
     // Если после паузы ладонью музыку включили вручную, забываем про паузу.
     if (palmPaused && t > pollAt) { pollAt = t + 1; bool p = musicPlaying(); if (!p) sawSilent = YES; else if (sawSilent) palmPaused = NO; }
@@ -513,11 +513,11 @@ static void plugDefaults(Plug &p) {
     // Продолжаем после разблокировки, только если музыка играла, когда мы блокировали.
     if (wasLocked && !locked && wePaused) { wePaused = NO; media(Play); }
     wasLocked = locked;
-    if (testAt && t > testAt) { testAt = 0; media(Play); [self say:@"Музыка должна снова играть"]; }
+    if (testAt && t > testAt) { testAt = 0; media(Play); [self say:@"Music should be playing again"]; }
     if (a == Presence::Wake) wakeDisplay();
     [self lampTick:t locked:locked live:live && !pausedUntil act:a];
     if (pr.warned && !locked) {
-        hudText.stringValue = [NSString stringWithFormat:@"Блокирую через %d… Пошевелитесь", std::max(1, (int)ceil(warnEnd - t))];
+        hudText.stringValue = [NSString stringWithFormat:@"Locking in %d… Move to cancel", std::max(1, (int)ceil(warnEnd - t))];
         if (!hud.visible) {
             NSRect s = NSScreen.mainScreen.visibleFrame;
             [hud setFrameOrigin:NSMakePoint(NSMidX(s) - 210, NSMaxY(s) - 150)]; [hud orderFrontRegardless];
@@ -557,13 +557,13 @@ static void plugDefaults(Plug &p) {
 }
 - (void)menuNeedsUpdate:(NSMenu *)m {
     double q = now() - pr.lastAlive;
-    state.title = pausedUntil ? [NSString stringWithFormat:@"Пауза, осталось %d мин", (int)ceil((pausedUntil - now()) / 60)]
-        : !kin.live ? (kin.present ? @"Kinect занят или запускается" : @"Kinect не найден, блокировка выключена")
-        : q < 3 ? @"Вижу вас" : [NSString stringWithFormat:@"Нет движения %d с", (int)q];
-    pauseItem.title = pausedUntil ? @"Снять с паузы" : @"Пауза на час";
+    state.title = pausedUntil ? [NSString stringWithFormat:@"Paused, %d min left", (int)ceil((pausedUntil - now()) / 60)]
+        : !kin.live ? (kin.present ? @"Kinect is busy or starting" : @"Kinect not found, locking is off")
+        : q < 3 ? @"I can see you" : [NSString stringWithFormat:@"No movement for %d s", (int)q];
+    pauseItem.title = pausedUntil ? @"Resume" : @"Pause for 1 hour";
     swipeItem.state = [NSUserDefaults.standardUserDefaults boolForKey:@"swipe"]; musicItem.state = self.music; loginItem.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled; 
     lampItem.state = plug.on; lampNow.enabled = plug.on && plug.state >= 0;
-    lampNow.title = !plug.on ? @"Лампа" : plug.state == 1 ? @"Выключить лампу" : plug.state == 0 ? @"Включить лампу" : plug.token ? @"Лампа: розетка не отвечает" : @"Лампа: розетка не настроена";
+    lampNow.title = !plug.on ? @"Lamp" : plug.state == 1 ? @"Turn lamp off" : plug.state == 0 ? @"Turn lamp on" : plug.token ? @"Lamp: plug not responding" : @"Lamp: plug not set up";
     for (NSMenuItem *i in delays.itemArray) i.state = i.tag == (int)pr.delay;
 }
 - (void)setDelay:(NSMenuItem *)i { std::lock_guard<std::mutex> g(kin.mu); pr.delay = i.tag; [NSUserDefaults.standardUserDefaults setDouble:i.tag forKey:@"delay"]; }
@@ -574,12 +574,12 @@ static void plugDefaults(Plug &p) {
 - (void)toggleLogin {
     SMAppService *s = SMAppService.mainAppService; NSError *e;
     bool ok = s.status == SMAppServiceStatusEnabled ? [s unregisterAndReturnError:&e] : [s registerAndReturnError:&e];
-    if (!ok) [self say:@"Не вышло, см. «Объекты входа»"];
+    if (!ok) [self say:@"Failed, see Login Items"];
 }
 - (void)say:(NSString *)s { note = s; noteUntil = now() + 4; }
 - (void)testMusic {
-    if (!musicPlaying()) { [self say:@"Сейчас ничего не играет"]; return; }
-    media(Pause); testAt = now() + 4; [self say:@"Пауза на 4 секунды…"];
+    if (!musicPlaying()) { [self say:@"Nothing is playing"]; return; }
+    media(Pause); testAt = now() + 4; [self say:@"Pausing for 4 seconds…"];
 }
 - (void)lockNow { lockScreen(); }
 - (void)applicationWillTerminate:(NSNotification *)n { kin.stop(); }
@@ -659,19 +659,19 @@ static int selftest() {
         auto g = parse(got), w = parse(want); bool ok = g.size() == w.size();
         for (size_t i = 0; ok && i < g.size(); i++) ok = g[i].first == w[i].first && abs(g[i].second - w[i].second) <= 1; bad += !ok; printf("%s  %s: [%s]%s\n", ok ? "ok  " : "FAIL", name, got.c_str(), ok ? "" : (" want [" + want + "]").c_str());
     };
-    { Sim s; check("печатает", s.run(60, 1, true), ""); check("читает, шевелится 10 мин", s.run(600, 1, false), "");
-      check("ушёл, кресло осталось", s.run(70, 0, false), "warn@55 LOCK@60"); check("пусто при блокировке", s.run(60, 0, false, true), "");
-      check("вернулся", s.run(20, 1, false, true), "wake@1"); }
-    { Sim s; s.run(60, 1, true); check("замер на 100 с", s.run(100, 2, false), ""); }
-    { Sim s; s.run(60, 1, true); s.run(57, 0, false); check("вернулся во время отсчёта", s.run(20, 1, false), "cancel@0"); }
-    { Sim s; s.run(60, 1, true); check("печатает вне поля зрения", s.run(120, 0, true), ""); }
-    const char *sn[] = {"взмах вправо", "взмах влево", "медленно провёл рукой", "поднял руку", "наклонился", "потянулся за кружкой", "взмах и возврат руки", "ладонь подержали", "большой предмет", "рука у лица", "короткий быстрый взмах", "локоть сбоку (как в 18:14)", "ладонь с дрожанием", "почесался левой (как в 18:36)", "повернулся корпусом", "встаёт из-за стола (как в 19:10)", "ладонь не до конца (как в 19:13)", "наклонился и показал ладонь (как в 20:07)", "придвинулся всем телом", "правая поднята (как в 20:08)", "сидел вплотную (как в 00:05)"};
+    { Sim s; check("typing", s.run(60, 1, true), ""); check("reading, moving a little, 10 min", s.run(600, 1, false), "");
+      check("left, chair stays", s.run(70, 0, false), "warn@55 LOCK@60"); check("empty while locked", s.run(60, 0, false, true), "");
+      check("came back", s.run(20, 1, false, true), "wake@1"); }
+    { Sim s; s.run(60, 1, true); check("still for 100 s", s.run(100, 2, false), ""); }
+    { Sim s; s.run(60, 1, true); s.run(57, 0, false); check("came back during countdown", s.run(20, 1, false), "cancel@0"); }
+    { Sim s; s.run(60, 1, true); check("typing out of view", s.run(120, 0, true), ""); }
+    const char *sn[] = {"swipe right", "swipe left", "slow hand movement", "raised a hand", "leaned in", "reached for a mug", "swipe and hand return", "palm held", "large object", "hand near face", "short fast swipe", "elbow at the side", "shaky palm", "scratching with left hand", "turned the torso", "standing up from the desk", "palm not fully extended", "leaned in and showed palm", "moved whole body closer", "right hand raised", "sat very close, then moved back"};
     const char *sw[] = {"next@5", "prev@5", "", "", "", "", "next@5", "palm@5", "", "", "next@5", "", "palm@5", "", "", "", "palm@5", "palm@5", "", "palm@5", ""};
     for (int i = 0; i < 21; i++) check(sn[i], swipeSim(i), sw[i]);
-    for (int i : {7, 16, 17}) check((std::string("музыка молчит: ") + sn[i]).c_str(), swipeSim(i, true), "palm@5");
-    for (int i : {13, 19, 20}) check((std::string("музыка молчит: ") + sn[i]).c_str(), swipeSim(i, true), "");
-    { Sim s; s.wall = true; s.run(60, 1, true); auto o = s.run(70, 0, false); printf("      похоже на человека: %.2f, блоков %d\n", s.p.similar, s.p.tot);
-      check("ушёл, рядом стена", o, "warn@55 LOCK@60"); }
+    for (int i : {7, 16, 17}) check((std::string("music silent: ") + sn[i]).c_str(), swipeSim(i, true), "palm@5");
+    for (int i : {13, 19, 20}) check((std::string("music silent: ") + sn[i]).c_str(), swipeSim(i, true), "");
+    { Sim s; s.wall = true; s.run(60, 1, true); auto o = s.run(70, 0, false); printf("      similar to a person: %.2f, blocks %d\n", s.p.similar, s.p.tot);
+      check("left, wall nearby", o, "warn@55 LOCK@60"); }
     // Лампа. Сцена: список отрезков {секунд, люкс, рука: -1 никто, 0/1 выключили/включили сами, ушёл, вернулся, сидит}
     struct Seg { double sec; int lux, hand; bool left, back; };
     auto lampSim = [](int state, std::vector<Seg> v) { Lamp l; std::string out; double t = 100, b = 100;
@@ -679,14 +679,14 @@ static int selftest() {
             for (double e = t + g.sec; t < e; t += .2) { auto a = l.tick(t, g.lux, 15, state, g.left && first, g.back && first, !l.away); first = false;
                 if (a) { state = a == Lamp::On; out += (state ? "on@" : "off@") + std::to_string((int)(t - b)) + " "; } } }
         return out; };
-    check("лампа: ушёл и вернулся в темноте", lampSim(1, {{60, 5, -1, 0, 0}, {60, 2, -1, 1, 0}, {60, 2, -1, 0, 1}}), "off@60 on@121");
-    check("лампа: вернулся, светло", lampSim(1, {{60, 300, -1, 0, 0}, {60, 300, -1, 1, 0}, {600, 300, -1, 0, 1}}), "off@60");
-    check("лампа: стемнело, пока сидел", lampSim(0, {{60, 100, -1, 0, 0}, {400, 4, -1, 0, 0}}), "on@240");
-    check("лампа: короткая тень", lampSim(0, {{60, 100, -1, 0, 0}, {100, 4, -1, 0, 0}, {600, 100, -1, 0, 0}}), "");
-    check("лампа: выключил сам, темно", lampSim(1, {{60, 4, -1, 0, 0}, {900, 3, 0, 0, 0}}), "");
-    check("лампа: выключил сам, ушёл, вернулся", lampSim(1, {{60, 4, -1, 0, 0}, {60, 3, 0, 0, 0}, {60, 3, -1, 1, 0}, {60, 3, -1, 0, 1}}), "on@181");
-    check("лампа: крышка закрыта", lampSim(0, {{600, -1, -1, 0, 0}}), "");
-    check("лампа: розетка не отвечает", lampSim(-1, {{600, 2, -1, 0, 0}}), "");
+    check("lamp: left and came back in the dark", lampSim(1, {{60, 5, -1, 0, 0}, {60, 2, -1, 1, 0}, {60, 2, -1, 0, 1}}), "off@60 on@121");
+    check("lamp: came back, bright", lampSim(1, {{60, 300, -1, 0, 0}, {60, 300, -1, 1, 0}, {600, 300, -1, 0, 1}}), "off@60");
+    check("lamp: got dark while sitting", lampSim(0, {{60, 100, -1, 0, 0}, {400, 4, -1, 0, 0}}), "on@240");
+    check("lamp: brief shadow", lampSim(0, {{60, 100, -1, 0, 0}, {100, 4, -1, 0, 0}, {600, 100, -1, 0, 0}}), "");
+    check("lamp: turned off by hand, dark", lampSim(1, {{60, 4, -1, 0, 0}, {900, 3, 0, 0, 0}}), "");
+    check("lamp: turned off by hand, left, came back", lampSim(1, {{60, 4, -1, 0, 0}, {60, 3, 0, 0, 0}, {60, 3, -1, 1, 0}, {60, 3, -1, 0, 1}}), "on@181");
+    check("lamp: lid closed", lampSim(0, {{600, -1, -1, 0, 0}}), "");
+    check("lamp: plug not responding", lampSim(-1, {{600, 2, -1, 0, 0}}), "");
     return bad;
 }
 

@@ -10,7 +10,7 @@ A macOS menu bar app that uses an old Xbox 360 Kinect to tell whether you are at
 
 Only the depth map is used. No camera image is captured or stored, and the log contains only numbers and event names.
 
-The app's menu, messages and code comments are currently in Russian.
+The app is in English; code comments are in Russian.
 
 ## Requirements
 
@@ -25,7 +25,7 @@ The app's menu, messages and code comments are currently in Russian.
 open ~/Applications/"Kinect Lock.app"
 ```
 
-To start it at login, choose «Запускать при входе» in the app's menu.
+To start it at login, choose "Open at login" in the app's menu.
 
 ## Lamp (optional)
 
