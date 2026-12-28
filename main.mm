@@ -3,6 +3,7 @@
 #import <IOKit/pwr_mgt/IOPMLib.h>
 #import <ServiceManagement/ServiceManagement.h>
 #include <CoreAudio/CoreAudio.h>
+#import "visual.h"
 #include <CommonCrypto/CommonCrypto.h>
 #include <arpa/inet.h>
 #include <ifaddrs.h>
@@ -426,6 +427,7 @@ static void plugDefaults(Plug &p) {
 @interface App : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @end
 @implementation App {
+    DepthFeed feed; Visual *visual; NSMenuItem *visualItem;
     Plug plug; Lamp lamp; NSMenuItem *lampItem, *lampNow; int lampSeen, lux; bool lampLocked; double luxAt, luxLog, awayAt, firmAt; uint32_t plugSaved;
     Kinect kin; Presence pr; Swipe sw; int swipe; double swipeAt, pollAt; BOOL palmPaused, sawSilent; NSMenuItem *swipeItem; NSStatusItem *item; NSMenuItem *state, *pauseItem; NSMenu *delays; NSPanel *hud; NSTextField *hudText;
     double pausedUntil; BOOL wasLive, wasLocked, wePaused; double warnEnd, logAt, testAt, noteUntil; NSMenuItem *musicItem, *loginItem; NSString *note;
@@ -446,6 +448,7 @@ static void plugDefaults(Plug &p) {
     pauseItem = [m addItemWithTitle:@"" action:@selector(togglePause) keyEquivalent:@""]; pauseItem.target = self;
     musicItem = [m addItemWithTitle:@"Pause music when locking" action:@selector(toggleMusic) keyEquivalent:@""]; musicItem.target = self;
     swipeItem = [m addItemWithTitle:@"Music gestures" action:@selector(toggleSwipe) keyEquivalent:@""]; swipeItem.target = self;
+    visualItem = [m addItemWithTitle:@"Particle silhouette" action:@selector(toggleVisual) keyEquivalent:@""]; visualItem.target = self;
     lampItem = [m addItemWithTitle:@"Control the lamp" action:@selector(toggleLamp) keyEquivalent:@""]; lampItem.target = self;
     lampNow = [m addItemWithTitle:@"" action:@selector(lampSwitch) keyEquivalent:@""]; lampNow.target = self;
     [m addItemWithTitle:@"Test music pause" action:@selector(testMusic) keyEquivalent:@""].target = self;
@@ -463,8 +466,8 @@ static void plugDefaults(Plug &p) {
     hudText = [NSTextField labelWithString:@""]; hudText.font = [NSFont systemFontOfSize:20 weight:NSFontWeightMedium]; hudText.alignment = NSTextAlignmentCenter;
     hudText.frame = NSMakeRect(10, 30, 400, 30); [v addSubview:hudText]; hud.contentView = v;
 
-    Presence *p = &pr; Swipe *w = &sw; int *got = &swipe; double *at = &swipeAt;
-    kin.sink = [=](const uint16_t *f) { p->frame(f); if (int g = w->frame(f, now())) { *got = g; *at = now(); } };
+    Presence *p = &pr; Swipe *w = &sw; int *got = &swipe; double *at = &swipeAt; DepthFeed *fd = &feed; visual = [[Visual alloc] initWithFeed:fd];
+    kin.sink = [=](const uint16_t *f) { p->frame(f); fd->push(f); if (int g = w->frame(f, now())) { *got = g; *at = now(); } };
     plugDefaults(plug); plugSaved = plug.addr; lampSeen = -2; plug.on = [NSUserDefaults.standardUserDefaults boolForKey:@"lamp"]; plug.start();
     kin.start();
     NSTimer *t = [NSTimer timerWithTimeInterval:.2 target:self selector:@selector(tick) userInfo:nil repeats:YES];
@@ -515,6 +518,7 @@ static void plugDefaults(Plug &p) {
     wasLocked = locked;
     if (testAt && t > testAt) { testAt = 0; media(Play); [self say:@"Music should be playing again"]; }
     if (a == Presence::Wake) wakeDisplay();
+    if (visual.visible) [visual setPaused:locked];
     [self lampTick:t locked:locked live:live && !pausedUntil act:a];
     if (pr.warned && !locked) {
         hudText.stringValue = [NSString stringWithFormat:@"Locking in %d… Move to cancel", std::max(1, (int)ceil(warnEnd - t))];
@@ -546,6 +550,13 @@ static void plugDefaults(Plug &p) {
     if (lamp.away && !was) awayAt = t;
     if (l) { plug.set(l == Lamp::On); [self log:[NSString stringWithFormat:@"lamp -> %@ lux %d", l == Lamp::On ? @"on" : @"off", lux]]; }
 }
+// Значок может не поместиться в строке меню. Повторный запуск (Spotlight, Finder) открывает меню у курсора.
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)a hasVisibleWindows:(BOOL)v {
+    [self log:@"menu opened by relaunch"];
+    dispatch_async(dispatch_get_main_queue(), ^{ [NSApp activateIgnoringOtherApps:YES]; [self->item.menu popUpMenuPositioningItem:nil atLocation:NSEvent.mouseLocation inView:nil]; });
+    return NO;
+}
+- (void)toggleVisual { if (visual.visible) [visual close]; else if (![visual open]) [self say:@"Metal is not available"]; }
 - (void)toggleLamp { bool v = !plug.on; plug.on = v; lamp = Lamp(); [NSUserDefaults.standardUserDefaults setBool:v forKey:@"lamp"]; }
 - (void)lampSwitch { plug.set(plug.state != 1); }
 // Журнал: только числа, ~/Library/Logs/KinectLock.log, не больше 1 МБ.
@@ -562,7 +573,7 @@ static void plugDefaults(Plug &p) {
         : q < 3 ? @"I can see you" : [NSString stringWithFormat:@"No movement for %d s", (int)q];
     pauseItem.title = pausedUntil ? @"Resume" : @"Pause for 1 hour";
     swipeItem.state = [NSUserDefaults.standardUserDefaults boolForKey:@"swipe"]; musicItem.state = self.music; loginItem.state = SMAppService.mainAppService.status == SMAppServiceStatusEnabled; 
-    lampItem.state = plug.on; lampNow.enabled = plug.on && plug.state >= 0;
+    visualItem.state = visual.visible; lampItem.state = plug.on; lampNow.enabled = plug.on && plug.state >= 0;
     lampNow.title = !plug.on ? @"Lamp" : plug.state == 1 ? @"Turn lamp off" : plug.state == 0 ? @"Turn lamp on" : plug.token ? @"Lamp: plug not responding" : @"Lamp: plug not set up";
     for (NSMenuItem *i in delays.itemArray) i.state = i.tag == (int)pr.delay;
 }
@@ -711,6 +722,7 @@ int main(int argc, char **argv) {
                 printf("  |  "); for (int q = 0; q < GW; q += 4) printf("%4d", (int)std::min(amp[y * GW + q], 999.f)); puts(""); }
             k.stop(); return 0;
         }
+        if (a == "--visual-shot" && argc > 2) return visualShot(@(argv[2]), argc > 3 ? atof(argv[3]) : 6, argc > 4 ? atoi(argv[4]) : 1920, argc > 5 ? atoi(argv[5]) : 1080);
         if (a == "--lamp") {   // проверка связи: состояние; с "search" ещё и поиск по сети с нуля
             static Plug p; plugDefaults(p); if (argc > 2) p.addr = 0; p.step(); p.step(); in_addr x{p.addr};
             printf("token %d state %d address %s lux %d\n", (int)p.token, (int)p.state, inet_ntoa(x), readLux()); return p.state < 0; }

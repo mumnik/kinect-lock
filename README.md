@@ -27,6 +27,20 @@ open ~/Applications/"Kinect Lock.app"
 
 To start it at login, choose "Open at login" in the app's menu.
 
+If the menu bar icon does not fit, open the app again (from Finder, the Dock or with `open`): the menu appears at the cursor.
+
+## Particle silhouette
+
+Choose "Particle silhouette" in the menu to see yourself drawn in moving particles. It opens full screen, on a portrait display if you have one.
+Locking and gestures keep working while it is open.
+
+- Space: color
+- N: next display
+- `[` and `]`: range
+- B: learn the empty room (step out of view first)
+- H: help
+- Esc: close
+
 ## Lamp (optional)
 
 You need a Xiaomi Wi-Fi smart plug; `chuangmi.plug.hmi206` is the one tested. You can get its ID and token with
@@ -56,6 +70,7 @@ The binary `~/Applications/Kinect Lock.app/Contents/MacOS/KinectLock` accepts th
 
 - `--selftest`: tests the logic on synthetic scenes, no Kinect needed
 - `--lamp`: checks the connection to the plug
+- `--visual-shot file.png`: renders the silhouette with a synthetic figure, no Kinect needed
 - `--map 12`, `--stats 20`: show what the sensor sees (quit the app first, only one program can use the Kinect)
 
 Log file: `~/Library/Logs/KinectLock.log`
