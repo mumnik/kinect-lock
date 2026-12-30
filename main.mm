@@ -109,6 +109,45 @@ struct Presence {
     }
 };
 
+// ---------- Кто-то идёт к креслу: для лампы ночью ----------
+// Работает, пока экран заблокирован, на всю глубину комнаты (сенсор видит до 4,6 м), а не только у стола.
+struct Approach {
+    std::vector<float> sum = std::vector<float>(GN), bg = std::vector<float>(GN); std::vector<int> cnt = std::vector<int>(GN);
+    int frames = 0, seen = 0; double from = -1, lastSeen = -1; float far = 0, z = 0, area = 0; bool fired = false; std::atomic<bool> on{false};
+    void reset() { std::fill(sum.begin(), sum.end(), 0); std::fill(bg.begin(), bg.end(), 0); std::fill(cnt.begin(), cnt.end(), 0); frames = seen = 0; from = lastSeen = -1; far = 0; fired = false; }
+    void frame(const uint16_t *d) {
+        if (!on) return;
+        for (int y = 1; y < H; y += 4) for (int x = 1; x < W; x += 4) { int v = d[y * W + x]; if (v > 450 && v < 5500) { int b = y / B * GW + x / B; sum[b] += v; cnt[b]++; } }
+        frames++;
+    }
+    // true один раз: человек (не кошка) приблизился хотя бы на полметра. Проходящие мимо и уходящие не считаются.
+    bool tick(double t) {
+        if (!frames) return false;
+        if (from < 0) from = t;
+        std::vector<char> m(GN); std::vector<float> g(GN); std::vector<int> st;
+        for (int i = 0; i < GN; i++) {
+            g[i] = cnt[i] >= frames * 10 ? sum[i] / cnt[i] : 0; if (!g[i]) continue;
+            if (!bg[i]) bg[i] = g[i];
+            m[i] = g[i] < bg[i] - 350; bg[i] += (g[i] - bg[i]) * (g[i] > bg[i] ? .3f : .002f);   // пустая комната: самое дальнее, что здесь видели
+        }
+        std::fill(sum.begin(), sum.end(), 0); std::fill(cnt.begin(), cnt.end(), 0); frames = 0;
+        area = z = 0;
+        for (int i = 0; i < GN; i++) if (m[i]) {
+            float a = 0, sz = 0; int n = 0; st.assign(1, i); m[i] = 0;
+            while (!st.empty()) { int k = st.back(), x = k % GW, y = k / GW; st.pop_back(); float c = B * g[k] / 585000; a += c * c; sz += g[k]; n++;
+                auto go = [&](int q) { if (m[q]) { m[q] = 0; st.push_back(q); } };
+                if (x) go(k - 1); if (x < GW - 1) go(k + 1); if (y) go(k - GW); if (y < GH - 1) go(k + GW); }
+            if (a > area) area = a, z = sz / n;   // м2 и мм
+        }
+        if (t - from < 10) return false;
+        if (area < .2f) { seen = 0; if (t - lastSeen > 2) far = 0; if (t - lastSeen > 15) fired = false; return false; }
+        lastSeen = t; if (++seen < 2) return false;
+        far = std::max(far, z);
+        if (fired || far - z < 500) return false;
+        return fired = true;
+    }
+};
+
 // ---------- Взмах рукой: чистая логика, 30 кадров/с ----------
 struct Swipe {
     static const int S = 4, SW = W / S, SH = H / S, SN = SW * SH;
@@ -212,11 +251,76 @@ struct Swipe {
         bool close = closeAt >= 0 && t - closeAt < 4;
         // Настоящие включения в журнале почти все ближе 660 мм от сенсора, ложные: 676-795 мм.
         bool firm = front > 240 && b.z < 660;
-        bool ok = !close && (firm || !needFirm) && rec < 22 && ahead > 150 && w < 260 && h < 345 && big < 1.8f * small && (strict || easy);
-        snprintf(info, sizeof info, "%s shift %.0f/%.0f, ahead of body %.0f, of background %.0f, size %.0fx%.0f, area %.0f-%.0f cm2, z %.0f, x %.0f, around %d%%, visible %.1f s%s%s", ok ? "palm" : "near-palm", mx, rec, front, ahead, w, h, small / 100, big / 100, b.z, b.x, around(b), t - born, close ? ", too close" : "", needFirm && !firm ? ", not enough to play" : "");
+        bool side = b.x - b.w / 2 < -(W / 2 - 24) * b.z / 585;   // уходит за край кадра: рука в сторону, это жест для лампы
+        // Рука у рта за едой (29 дек, 17:04-17:06): предплечье поперёк, 257x169, 259x102 мм, у нижнего края кадра (y около 230).
+        // Поднятая ладонь стоит вертикально (105x178, 111x283, 214x213) и выше.
+        bool flat = w > 1.35f * h, low = b.y > 120;
+        bool ok = !close && !side && !flat && !low && (firm || !needFirm) && rec < 22 && ahead > 150 && w < 260 && h < 345 && big < 1.8f * small && (strict || easy);
+        snprintf(info, sizeof info, "%s shift %.0f/%.0f, ahead of body %.0f, of background %.0f, size %.0fx%.0f, area %.0f-%.0f cm2, z %.0f, x %.0f, y %.0f, around %d%%, visible %.1f s%s%s%s%s", ok ? "palm" : "near-palm", mx, rec, front, ahead, w, h, small / 100, big / 100, b.z, b.x, b.y, around(b), t - born, close ? ", too close" : side ? ", at the edge" : "", flat ? ", sideways" : "", low ? ", too low" : "", needFirm && !firm ? ", not enough to play" : "");
         if (!ok) return 0;
         palmDone = true; quietUntil = t + 1; tr.clear(); th.clear();
         return 2;
+    }
+};
+
+// ---------- Правая рука вытянута в сторону: переключает лампу ----------
+// Для камеры это тонкая горизонтальная полоса от тела к левому краю кадра, примерно на глубине тела.
+struct Reach {
+    static constexpr double HOLD = 1.5;   // столько держать руку, чтобы переключилась лампа
+    static const int S = 4, SW = W / S, SH = H / S, SN = SW * SH;
+    std::vector<float> occ = std::vector<float>(SN), typ = std::vector<float>(SN);   // как часто здесь что-то близкое и на каком расстоянии
+    std::vector<char> m = std::vector<char>(SN); std::vector<int> st, comp;
+    int n = 0; double from = -1, seen = -1, logAt = 0; float y0 = 0; bool done = false, holding = false; char info[200] = "";   // holding: руку явно держат, но ещё не досидели
+    struct Arm { float len = 0, thick = 0, y = 0, z = 0, slope = 0; bool edge = false; };
+    // Рука ли это пятно: считаем столбцы от его левого конца, пока они тонкие (дальше начинается тело).
+    Arm measure(const uint16_t *d) {
+        static thread_local std::vector<int> cnt, sy; cnt.assign(SW, 0); sy.assign(SW, 0); double sz = 0; int x0 = SW;
+        for (int k : comp) { int x = k % SW; cnt[x]++; sy[x] += k / SW; sz += d[(k / SW * S + 1) * W + x * S + 1]; x0 = std::min(x0, x); }
+        Arm a; a.z = sz / comp.size(); float c = S * a.z / 585; int e = x0, sum = 0; double ys = 0;
+        while (e < SW && cnt[e] && cnt[e] * c < 170) { sum += cnt[e]; ys += sy[e]; e++; }
+        int w = e - x0; if (w < 6) return a;
+        a.len = w * c; a.thick = sum * c / w; a.y = ys / sum * c; a.edge = x0 <= 3;
+        auto mid = [&](int f, int t) { double q = 0, k = 0; for (int x = f; x < t; x++) q += sy[x], k += cnt[x]; return q / k * c; };
+        a.slope = (mid(x0, x0 + w / 3) - mid(e - w / 3, e)) / a.len;   // > 0: кисть ниже плеча
+        return a;
+    }
+    // true один раз, когда руку вытянули и подержали. Следующий раз только после того, как её убрали.
+    bool frame(const uint16_t *d, double t) {
+        float k = std::max(.003f, 1.f / ++n);
+        for (int i = 0; i < SN; i++) {
+            float v = d[(i / SW * S + 1) * W + i % SW * S + 1]; bool near = v > 450 && v < 1400;
+            m[i] = near && (occ[i] < .35f || v < typ[i] - 120);
+            occ[i] += (near - occ[i]) * k; if (near) typ[i] = typ[i] ? typ[i] + (v - typ[i]) * std::max(k, .003f) : v;
+        }
+        Arm best;
+        for (int i = 0; i < SN; i++) if (m[i]) {
+            comp.clear(); st.assign(1, i); m[i] = 0;
+            while (!st.empty()) { int q = st.back(), x = q % SW, y = q / SW; st.pop_back(); comp.push_back(q);
+                auto go = [&](int p) { if (m[p]) { m[p] = 0; st.push_back(p); } };
+                if (x) go(q - 1); if (x < SW - 1) go(q + 1); if (y) go(q - SW); if (y < SH - 1) go(q + SW); }
+            if (comp.size() < 150) continue;
+            Arm a = measure(d); if (a.len > best.len) best = a;
+        }
+        if (n < 120) return false;
+        bool ok = best.len > (best.edge ? 140 : 380) && best.thick > 35 && best.thick < 150 && std::abs(best.slope) < .6f && best.z > 500;   // настоящие жесты: 590-710 мм, 177x85 мм, до края кадра
+        if ((ok || best.len > 150) && t > logAt) { logAt = t + .5;
+            snprintf(info, sizeof info, "%s len %.0f thick %.0f slope %.2f z %.0f y %.0f edge %d held %.1f", ok ? "arm" : "near-arm", best.len, best.thick, best.slope, best.z, best.y, best.edge, from < 0 ? 0 : t - from); }
+        if (!ok) { if (t - seen > .3) from = -1, holding = false; if (t - seen > .6) done = false; return false; }
+        if (from < 0 || std::abs(best.y - y0) > 60) from = t, y0 = best.y;   // рука ещё движется
+        seen = t;
+        holding = !done && t - from >= .6 && t - from < HOLD;
+        if (done || t - from < HOLD) return false;
+        return done = true;
+    }
+    // Резко вытянутая рука сначала похожа на взмах вправо. Поэтому «следующий трек» ждёт: рука осталась вытянутой = лампа,
+    // ушла = трек. Возвращает 3 для лампы, иначе жест музыки.
+    double pend = -1;
+    int merge(int g, bool arm, double t) {
+        if (arm) { pend = -1; return 3; }
+        if (holding) { pend = -1; return 0; }   // держал и передумал: не лампа и не трек
+        if (g == 1 && !done) { pend = t; return 0; }
+        if (pend >= 0 && ((from < 0 && t - pend > .25) || t - pend > 1.5)) { pend = -1; return 1; }
+        return g;
     }
 };
 
@@ -329,9 +433,21 @@ struct Lamp {
     enum Act { None, On, Off };
     bool manual = false, away = false; int prev = -1; double darkAt = -1, arriveAt = -1;
     // lux < 0: датчик недоступен (закрыта крышка). state: 1 горит, 0 нет, -1 неизвестно.
-    Act tick(double t, int lux, int limit, int state, bool left, bool back, bool sitting) {
+    // coming: ночью кто-то идёт к креслу. Зажигаем до разблокировки; если так и не сел, через минуту без движения гасим.
+    double comeAt = -1, earlyAt = -1;
+    Act tick(double t, int lux, int limit, int state, bool left, bool back, bool sitting, bool coming = false, bool someone = false) {
         if (left && !away) { away = true; manual = false; darkAt = arriveAt = -1; prev = state; return state ? Off : None; }
-        if (away) { prev = state; if (!back) return None; away = false; arriveAt = t; }
+        if (away) {
+            prev = state;
+            if (back) { away = false; arriveAt = t; comeAt = earlyAt = -1; }
+            else {
+                if (coming && state == 0) comeAt = t;
+                // Датчик света спит вместе с экраном: экран уже разбудили, ждём первых показаний.
+                if (comeAt >= 0) { if (t - comeAt > 8) comeAt = -1; else if (t - comeAt > .8 && lux >= 0) { comeAt = -1; if (lux < limit && state == 0) { earlyAt = t; return On; } } }
+                if (earlyAt >= 0) { if (someone) earlyAt = std::max(earlyAt, t); else if (t - earlyAt > 60) { earlyAt = -1; return state ? Off : None; } }
+                return None;
+            }
+        }
         if (prev == 1 && state == 0) manual = true;    // выключили сами: не спорим до следующего ухода
         if (state == 1) manual = false;
         if (state >= 0) prev = state;
@@ -419,7 +535,7 @@ struct Plug {
 #pragma clang diagnostic pop
 // ID и адрес розетки лежат в настройках программы (defaults, см. README), а не в коде.
 static void plugDefaults(Plug &p) {
-    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"plugID": @0, @"plugIP": @"0.0.0.0", @"lamp": @YES, @"lux": @15}];
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{@"plugID": @0, @"plugIP": @"0.0.0.0", @"lamp": @YES, @"lux": @15, @"nightFrom": @22, @"nightTo": @7}];
     p.did = (uint32_t)[NSUserDefaults.standardUserDefaults integerForKey:@"plugID"]; p.addr = inet_addr([NSUserDefaults.standardUserDefaults stringForKey:@"plugIP"].UTF8String);
 }
 
@@ -428,8 +544,8 @@ static void plugDefaults(Plug &p) {
 @end
 @implementation App {
     DepthFeed feed; Visual *visual; NSMenuItem *visualItem;
-    Plug plug; Lamp lamp; NSMenuItem *lampItem, *lampNow; int lampSeen, lux; bool lampLocked; double luxAt, luxLog, awayAt, firmAt; uint32_t plugSaved;
-    Kinect kin; Presence pr; Swipe sw; int swipe; double swipeAt, pollAt; BOOL palmPaused, sawSilent; NSMenuItem *swipeItem; NSStatusItem *item; NSMenuItem *state, *pauseItem; NSMenu *delays; NSPanel *hud; NSTextField *hudText;
+    Plug plug; Lamp lamp; NSMenuItem *lampItem, *lampNow; int lampSeen, lux; bool lampLocked, coming; double luxAt, luxLog, awayAt, firmAt; uint32_t plugSaved;
+    Kinect kin; Presence pr; Approach ap; Swipe sw; Reach reach; int swipe; double swipeAt, pollAt; BOOL palmPaused, sawSilent; NSMenuItem *swipeItem; NSStatusItem *item; NSMenuItem *state, *pauseItem; NSMenu *delays; NSPanel *hud; NSTextField *hudText;
     double pausedUntil; BOOL wasLive, wasLocked, wePaused; double warnEnd, logAt, testAt, noteUntil; NSMenuItem *musicItem, *loginItem; NSString *note;
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
@@ -466,8 +582,10 @@ static void plugDefaults(Plug &p) {
     hudText = [NSTextField labelWithString:@""]; hudText.font = [NSFont systemFontOfSize:20 weight:NSFontWeightMedium]; hudText.alignment = NSTextAlignmentCenter;
     hudText.frame = NSMakeRect(10, 30, 400, 30); [v addSubview:hudText]; hud.contentView = v;
 
-    Presence *p = &pr; Swipe *w = &sw; int *got = &swipe; double *at = &swipeAt; DepthFeed *fd = &feed; visual = [[Visual alloc] initWithFeed:fd];
-    kin.sink = [=](const uint16_t *f) { p->frame(f); fd->push(f); if (int g = w->frame(f, now())) { *got = g; *at = now(); } };
+    Presence *p = &pr; Approach *app = &ap; Swipe *w = &sw; Reach *rc = &reach; int *got = &swipe; double *at = &swipeAt; DepthFeed *fd = &feed; visual = [[Visual alloc] initWithFeed:fd];
+    kin.sink = [=](const uint16_t *f) { p->frame(f); app->frame(f); fd->push(f); double q = now();
+        bool arm = rc->frame(f, q); if (rc->done || rc->holding) w->quietUntil = std::max(w->quietUntil, q + .8);   // возврат руки не взмах
+        int g = rc->merge(w->frame(f, q), arm, q); if (g) { *got = g; *at = q; } };
     plugDefaults(plug); plugSaved = plug.addr; lampSeen = -2; plug.on = [NSUserDefaults.standardUserDefaults boolForKey:@"lamp"]; plug.start();
     kin.start();
     NSTimer *t = [NSTimer timerWithTimeInterval:.2 target:self selector:@selector(tick) userInfo:nil repeats:YES];
@@ -475,17 +593,31 @@ static void plugDefaults(Plug &p) {
     [self tick];
 }
 - (void)tick {
-    double t = now(); bool locked = screenLocked(), live = kin.live; Presence::Act a = Presence::None; int hand = 0; NSString *si = nil; double sAt = 0;
+    double t = now(); bool locked = screenLocked(), live = kin.live, holding = false; Presence::Act a = Presence::None; coming = false; int hand = 0; NSString *si = nil, *ai = nil; double sAt = 0;
     if (pausedUntil && t > pausedUntil) pausedUntil = 0;
     {
         std::lock_guard<std::mutex> g(kin.mu);
-        hand = swipe; swipe = 0; sAt = swipeAt; if (sw.info[0]) { si = @(sw.info); sw.info[0] = 0; }
+        hand = swipe; swipe = 0; holding = reach.holding; sAt = swipeAt; if (sw.info[0]) { si = @(sw.info); sw.info[0] = 0; }
+        if (reach.info[0]) { ai = @(reach.info); reach.info[0] = 0; }
         // Нет данных или пауза: никогда не блокируем.
         if (!live || pausedUntil || !wasLive) { pr.reset(t); pr.warned = false; }
         else a = pr.tick(t, idleSeconds(), locked);
+        bool watch = locked && live && !pausedUntil && plug.on; if (watch != ap.on) { ap.reset(); ap.on = watch; }
+        if (watch) { coming = ap.tick(t); if (coming) ai = [NSString stringWithFormat:@"approach from %.0f to %.0f, area %.2f m2", ap.far, ap.z, ap.area]; }
     }
     if (si && !locked) [self log:si];
+    if (ai && (!locked || coming)) [self log:ai];
     if (t > firmAt) { firmAt = t + 1; bool silent = palmPaused || !musicPlaying(); std::lock_guard<std::mutex> g(kin.mu); sw.needFirm = silent; }
+    if (holding && live && !locked && !pausedUntil && plug.on && plug.did && idleSeconds() > .8) { [self say:@"💡  Keep holding…"]; noteUntil = t + .4; }
+    if (hand == 3) {
+        bool busy = idleSeconds() < (t - sAt) + .4; int st = plug.want >= 0 ? plug.want : plug.state;
+        [self log:[NSString stringWithFormat:@"gesture arm busy %d lamp %d", busy, st]];
+        if (!busy && !locked && !pausedUntil && plug.on && plug.did) {
+            if (st < 0) [self say:@"Lamp: plug not responding"]; else { plug.set(!st); [self say:st ? @"💡  Lamp off" : @"💡  Lamp on"]; }
+            noteUntil = t + 1.5;
+        }
+        hand = 0;
+    }
     if (hand && !locked && !pausedUntil && [NSUserDefaults.standardUserDefaults boolForKey:@"swipe"]) {
         // Жест не считается, если в этот момент работали мышью или клавиатурой.
         bool busy = idleSeconds() < (t - sAt) + .4, play = musicPlaying();
@@ -545,8 +677,13 @@ static void plugDefaults(Plug &p) {
     // Вернулись = экран разблокирован: просто подошедшему лампу не зажигаем.
     bool back = !locked && t - awayAt > 3 && (lampLocked || idleSeconds() < 1);
     lampLocked = locked;
+    // Глубокая ночь: зажигаем заранее, пока человек только идёт к креслу. Вечером, как и раньше, после разблокировки.
+    NSInteger h = [NSCalendar.currentCalendar component:NSCalendarUnitHour fromDate:NSDate.date], n0 = [NSUserDefaults.standardUserDefaults integerForKey:@"nightFrom"], n1 = [NSUserDefaults.standardUserDefaults integerForKey:@"nightTo"];
+    bool night = n0 <= n1 ? h >= n0 && h < n1 : h >= n0 || h < n1, come = night && locked && lamp.away && st == 0 && (coming || a == Presence::Wake);
+    if (come) { wakeDisplay(); luxAt = 0; }
+    bool someone = locked && ok && (pr.moving >= 5 || ap.seen >= 2);
     bool was = lamp.away;
-    Lamp::Act l = lamp.tick(t, lux, (int)[NSUserDefaults.standardUserDefaults integerForKey:@"lux"], st, left, back, !locked);
+    Lamp::Act l = lamp.tick(t, lux, (int)[NSUserDefaults.standardUserDefaults integerForKey:@"lux"], st, left, back, !locked, come, someone);
     if (lamp.away && !was) awayAt = t;
     if (l) { plug.set(l == Lamp::On); [self log:[NSString stringWithFormat:@"lamp -> %@ lux %d", l == Lamp::On ? @"on" : @"off", lux]]; }
 }
@@ -642,6 +779,11 @@ static std::string swipeSim(int kind, bool silent = false) {
             if (kind == 14) { hx = 520 - 330 * u; hw = 80; hh = 110; }         // повернулся корпусом
             if (kind == 15) { hx = 400; hw = 100; hh = 90; }                   // встаёт из-за стола (как в 19:10)
             if (kind == 16) { hx = 400; hw = 45; hh = 70; }                    // ладонь не до конца вытянута (как в 19:13)
+            if (kind == 21) { hx = 70; hw = 75; hh = 38; }                     // рука в сторону, до края кадра (как в 10:01)
+            if (kind == 22) { hx = 400; hy = 430; hw = 114; hh = 45; }         // ест: предплечье поперёк, внизу кадра (как в 17:05)
+            if (kind == 23) { hx = 330; hy = 420; hw = 45; hh = 55; }          // ест: кисть с вилкой, низко
+            if (kind == 24) { hx = 400; hw = 114; hh = 45; }                   // предплечье поперёк, но высоко
+            if (kind == 25) { hx = 330; hy = 300; hw = 50; hh = 125; }         // настоящая поднятая ладонь (как в 17:04:10)
             if (kind == 9) { hx = 400; hw = 45; hh = 70; }                     // рука у лица
             if (kind == 5) { hx = 600 - 130 * u; hw = 10 + 130 * u; hh = 40; }   // потянулся за кружкой
         }
@@ -653,11 +795,78 @@ static std::string swipeSim(int kind, bool silent = false) {
         if (kind == 6 && t > 4.5 && t < 5.7) { hx = t < 5.35 ? 520 - 330 * u : 190 + 330 * std::min(1., (t - 5.35) / .3); hw = 45; }  // взмах и возврат
         for (int y = 1; y < H; y += 4) for (int x = 1; x < W; x += 4) {
             float d = x > 250 && x < 560 && y > 140 ? (kind == 13 ? 1046 : 900) - lean : 2500;
-            if (hw && std::abs(x - hx) < hw && std::abs(y - hy) < hh) d = kind == 9 ? 780 : kind == 11 ? 850 : kind == 7 || kind == 12 ? 540 : kind == 13 ? 795 : kind == 19 ? 690 : kind == 16 ? 640 : kind == 17 ? 540 : kind == 15 ? 580 : kind == 14 ? 760 : 680;
+            if (hw && std::abs(x - hx) < hw && std::abs(y - hy) < hh) d = kind >= 22 ? 620 : kind == 9 ? 780 : kind == 11 ? 850 : kind == 7 || kind == 12 ? 540 : kind == 13 ? 795 : kind == 19 ? 690 : kind == 16 ? 640 : kind == 17 ? 540 : kind == 15 ? 580 : kind == 14 ? 760 : 680;
             f[y * W + x] = r() % 40 ? d + nz(r) * d / 1000 : 0;
         }
         if (int g = w.frame(f.data(), t)) out += g == 2 ? "palm@5 " : g > 0 ? "next@5 " : "prev@5 ";
     }
+    return out;
+}
+// Рука в сторону, расстановка как в комнате: тело справа от x = 180, плечи у нижнего края кадра.
+static std::string reachSim(int kind) {
+    Reach r; Swipe w; std::vector<uint16_t> f(W * H); std::mt19937 g{5}; std::normal_distribution<float> nz{0, 3}; std::string out;
+    for (int n = 0; n < 480; n++) {
+        double t = n / 30.; float u = 0, sl = 0, half = 28, z = 1000, lean = 0, y0 = 370;
+        auto up = [&](double a, double b) { return (float)std::clamp(std::min((t - a) / .3, (b - t) / .3), 0., 1.); };
+        if (kind == 0) u = up(8, 10.5);                               // вытянул, подержал, убрал
+        if (kind == 1) u = std::max(up(8, 10.3), up(11.5, 13.8));      // дважды
+        if (kind == 2) u = up(8, 8.7);                              // мелькнула
+        if (kind == 3) u = up(8, 10.5), sl = -.9;                     // тянется вниз
+        if (kind == 4) u = .5 * up(8, 10.5);                          // отставил локоть
+        if (kind == 5) u = up(8, 10.5), half = 130;                   // кто-то большой сбоку
+        if (kind == 6) lean = 110 * up(8, 11);                      // наклонился вправо всем телом
+        if (kind == 7) u = up(8, 14);                               // держит долго
+        if (kind == 8) u = up(8, 10.5), sl = .3, z = 1100;            // рука чуть вверх и назад
+        if (kind == 14) u = up(8, 9.5);                             // подержал секунду и убрал
+        if (kind == 15) { u = up(8, 11); if (t > 9 && t < 9.2) u = 0; }   // кадры на миг пропали
+        if (kind == 10) u = up(8, 10.5), z = 665, half = 37, y0 = 440;   // настоящая попытка из журнала, 10:00:42
+        if (kind == 13) u = up(8, 10.5), z = 595, half = 42, y0 = 380;   // самая близкая из попыток
+        float hx = -1; auto mv = [&](double a, double b, float p, float q) { if (t >= a && t < b) hx = p + (q - p) * (t - a) / (b - a); };
+        if (kind == 9) mv(8, 10, 300, 300);                                            // ладонь вперёд, до края не достаёт
+        if (kind == 11) { mv(8, 8.3, 400, 70); mv(8.3, 10.5, 70, 70); mv(10.5, 10.8, 70, 400); }
+        if (kind == 16) { mv(8, 8.3, 400, 70); mv(8.3, 9.3, 70, 70); mv(9.3, 9.6, 70, 400); }   // вытянул резко, но не додержал   // резко вытянул, подержал, вернул
+        if (kind == 12) { mv(8, 8.3, 400, 70); mv(8.3, 8.4, 70, 70); mv(8.4, 9.4, 70, 400); }    // взмах вправо до края
+        for (int y = 1; y < H; y += 4) for (int x = 1; x < W; x += 4) {
+            float sh = x < 260 ? 330 : 250, d = x > 180 - lean && x < 440 && y > sh ? 1000 + 5 * sinf(t * 2) : x < 140 && y > 425 ? 1200 : 2600;
+            if (u && x < 200 && x > 200 - 210 * u && std::abs(y - (y0 - sl * (200 - x))) < half) d = z;
+            if (hx >= 0 && std::abs(x - hx) < (kind == 9 ? 48 : 75) && std::abs(y - (kind == 9 ? 320 : 420)) < (kind == 9 ? 75 : 38)) d = 665;
+            f[y * W + x] = g() % 40 ? d + nz(g) * d / 1000 : 0;
+        }
+        bool arm = r.frame(f.data(), t); if (r.done || r.holding) w.quietUntil = std::max(w.quietUntil, t + .8);
+        if (int e = r.merge(w.frame(f.data(), t), arm, t)) out += (e == 3 ? "arm@" : e == 2 ? "palm@" : e > 0 ? "next@" : "prev@") + std::to_string((int)round(t)) + " ";
+    }
+    return out;
+}
+// Комната как на снимке 29 дек: стены 3-4,6 м, пустое кресло на 1,2 м. Человек или кошка движется от z0 к z1.
+static std::string approachSim(int kind) {
+    Approach a; a.on = true; std::vector<uint16_t> f(W * H); std::mt19937 g{7}; std::normal_distribution<float> nz{0, 1}; std::string out;
+    for (int n = 0; n < 30 * 60; n++) {
+        double t = n / 30., s = t - 20; float z = 0, x0 = 0, w = 480, h = 1700, top = -900;   // мм, 0 = ось камеры
+        if (s > 0 && s < 5) {
+            float u = s / 5;
+            if (kind == 0) z = 4200 - 3000 * u, x0 = 900 - 900 * u;       // идёт к креслу
+            if (kind == 1) z = 3000, x0 = -1600 + 3200 * u;               // проходит мимо
+            if (kind == 2) z = 1800 + 2400 * u;                           // уходит
+            if (kind == 3) z = 3500 - 2300 * u, w = 380, h = 280, top = 500;   // кошка
+            if (kind == 5) z = 2600 - 1400 * u, x0 = 700 - 700 * u;       // вошёл ближе, сбоку
+        }
+        if (kind == 6 && s > 0) { double q = fmod(s, 25); if (q < 5) z = 4200 - 600 * q; }   // дважды: с перерывом 20 с
+        for (int y = 1; y < H; y += 4) for (int x = 1; x < W; x += 4) {
+            float d = 4600 - std::abs(x - 320) * 5; if (std::abs(x - 330) < 90 && y > 200) d = 1200;
+            if (z) { float X = (x - 320) * z / 585, Y = (y - 240) * z / 585; if (std::abs(X - x0) < w / 2 && Y > top && Y < top + h && z < d) d = z; }
+            f[y * W + x] = g() % 25 ? d + nz(g) * d * d / 2.5e5f : 0;
+        }
+        a.frame(f.data()); if (n % 6 == 5 && a.tick(t)) out += "come@" + std::to_string((int)round(t)) + " ";
+    }
+    return out;
+}
+// Лампа ночью: {секунд, люкс, идёт, рядом кто-то есть, разблокировал}
+struct Night { double sec; int lux; bool coming, someone, back; };
+static std::string nightSim(std::vector<Night> v) {
+    Lamp l; int state = 1; double t = 0; std::string out; l.tick(0, 3, 15, 1, true, false, false); state = 0;
+    for (auto &g : v) { bool first = true; for (double e = t + g.sec; t < e; t += .2) {
+        auto a = l.tick(t, g.lux, 15, state, false, g.back && first, !l.away, g.coming && first, g.someone); first = false;
+        if (a) { state = a == Lamp::On; out += (state ? "on@" : "off@") + std::to_string((int)round(t)) + " "; } } }
     return out;
 }
 static int selftest() {
@@ -676,14 +885,24 @@ static int selftest() {
     { Sim s; s.run(60, 1, true); check("still for 100 s", s.run(100, 2, false), ""); }
     { Sim s; s.run(60, 1, true); s.run(57, 0, false); check("came back during countdown", s.run(20, 1, false), "cancel@0"); }
     { Sim s; s.run(60, 1, true); check("typing out of view", s.run(120, 0, true), ""); }
-    const char *sn[] = {"swipe right", "swipe left", "slow hand movement", "raised a hand", "leaned in", "reached for a mug", "swipe and hand return", "palm held", "large object", "hand near face", "short fast swipe", "elbow at the side", "shaky palm", "scratching with left hand", "turned the torso", "standing up from the desk", "palm not fully extended", "leaned in and showed palm", "moved whole body closer", "right hand raised", "sat very close, then moved back"};
-    const char *sw[] = {"next@5", "prev@5", "", "", "", "", "next@5", "palm@5", "", "", "next@5", "", "palm@5", "", "", "", "palm@5", "palm@5", "", "palm@5", ""};
-    for (int i = 0; i < 21; i++) check(sn[i], swipeSim(i), sw[i]);
+    const char *sn[] = {"swipe right", "swipe left", "slow hand movement", "raised a hand", "leaned in", "reached for a mug", "swipe and hand return", "palm held", "large object", "hand near face", "short fast swipe", "elbow at the side", "shaky palm", "scratching with left hand", "turned the torso", "standing up from the desk", "palm not fully extended", "leaned in and showed palm", "moved whole body closer", "right hand raised", "sat very close, then moved back", "arm to the side is not a palm", "eating, forearm across", "eating, hand low", "forearm across, higher up", "raised palm from the log"};
+    const char *sw[] = {"next@5", "prev@5", "", "", "", "", "next@5", "palm@5", "", "", "next@5", "", "palm@5", "", "", "", "palm@5", "palm@5", "", "palm@5", "", "", "", "", "", "palm@5"};
+    for (int i = 0; i < 26; i++) check(sn[i], swipeSim(i), sw[i]);
     for (int i : {7, 16, 17}) check((std::string("music silent: ") + sn[i]).c_str(), swipeSim(i, true), "palm@5");
     for (int i : {13, 19, 20}) check((std::string("music silent: ") + sn[i]).c_str(), swipeSim(i, true), "");
+    const char *rn[] = {"held to the side", "twice", "brief", "reaching down", "elbow out", "someone big at the side", "leaned right", "held for long", "slightly up and back", "palm forward", "real attempt from the log", "fast extension, held, returned", "swipe right to the edge", "closest real attempt", "held for one second only", "short dropout while holding", "fast extension, not held long enough"};
+    const char *rw[] = {"arm@10", "arm@10 arm@13", "", "", "", "", "", "arm@10", "arm@10", "palm@9", "arm@10", "arm@10", "next@8", "arm@10", "", "arm@10", ""};
+    for (int i = 0; i < 17; i++) check((std::string("arm: ") + rn[i]).c_str(), reachSim(i), rw[i]);
     { Sim s; s.wall = true; s.run(60, 1, true); auto o = s.run(70, 0, false); printf("      similar to a person: %.2f, blocks %d\n", s.p.similar, s.p.tot);
       check("left, wall nearby", o, "warn@55 LOCK@60"); }
     // Лампа. Сцена: список отрезков {секунд, люкс, рука: -1 никто, 0/1 выключили/включили сами, ушёл, вернулся, сидит}
+    const char *an[] = {"walks to the chair", "walks past", "walks away", "cat", "empty room", "enters from the side", "twice"};
+    const char *aw[] = {"come@22", "", "", "", "", "come@22", "come@22 come@47"};
+    for (int i = 0; i < 7; i++) check((std::string("approach: ") + an[i]).c_str(), approachSim(i), aw[i]);
+    check("night: lamp before unlock, stays on", nightSim({{100, -1, 0, 0, 0}, {1, -1, 1, 1, 0}, {5, 0, 0, 1, 0}, {300, 3, 0, 1, 1}}), "on@101");
+    check("night: did not sit down", nightSim({{100, -1, 0, 0, 0}, {1, -1, 1, 1, 0}, {5, 0, 0, 1, 0}, {300, -1, 0, 0, 0}}), "on@101 off@166");
+    check("night: room is lit", nightSim({{100, -1, 0, 0, 0}, {1, -1, 1, 1, 0}, {20, 200, 0, 1, 0}}), "");
+    check("night: no light reading", nightSim({{100, -1, 0, 0, 0}, {60, -1, 1, 1, 0}}), "");
     struct Seg { double sec; int lux, hand; bool left, back; };
     auto lampSim = [](int state, std::vector<Seg> v) { Lamp l; std::string out; double t = 100, b = 100;
         for (auto &g : v) { if (g.hand >= 0) state = g.hand; bool first = true;
